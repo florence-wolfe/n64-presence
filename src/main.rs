@@ -8,6 +8,7 @@
 mod discord;
 mod icon;
 mod igdb;
+mod login;
 mod rom;
 mod sc64;
 mod watcher;
@@ -15,7 +16,7 @@ mod watcher;
 use std::sync::Arc;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use icon::icon;
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use watcher::{INTERVAL, Settings, Status, Watcher};
@@ -57,10 +58,11 @@ fn main() {
     let cart = MenuItem::new("Looking for the SummerCart64…", false, None);
     let game = MenuItem::new("", false, None);
     let discord = MenuItem::new("", false, None);
+    let start_at_login = CheckMenuItem::new("Start at Login", true, login::enabled(), None);
     let settings = MenuItem::new("Open Settings File", true, None);
     let quit = MenuItem::new("Quit N64 Presence", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&cart, &discord, &PredefinedMenuItem::separator(), &settings, &quit]).unwrap();
+    menu.append_items(&[&cart, &discord, &PredefinedMenuItem::separator(), &start_at_login, &settings, &quit]).unwrap();
     let mut game_shown = false;
     let mut tray: Option<TrayIcon> = None;
     let mut icon_playing = false;
@@ -102,6 +104,14 @@ fn main() {
                     }
                     let _ = tray.set_tooltip(Some(format!("N64 Presence: {}", status.cart)));
                 }
+            }
+            // (the menu has ticked it, or unticked it, already)
+            Event::UserEvent(UserEvent::Menu(event)) if event.id == *start_at_login.id() => {
+                if let Err(e) = login::set(start_at_login.is_checked()) {
+                    eprintln!("Start at Login: {e}");
+                }
+                // as it is, done or not (on a Mac, maybe waiting for the player in System Settings)
+                start_at_login.set_checked(login::enabled());
             }
             Event::UserEvent(UserEvent::Menu(event)) if event.id == *settings.id() => open_settings(),
             Event::UserEvent(UserEvent::Menu(event)) if event.id == *quit.id() => *control_flow = ControlFlow::Exit,
