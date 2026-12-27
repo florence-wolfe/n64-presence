@@ -64,6 +64,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The GPL's text, which goes with the programs.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: LICENSE
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           pattern: n64-presence-*
@@ -73,6 +78,7 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: sha256sum n64-presence-* > SHA256SUMS
+      - run: cp LICENSE dist/LICENSE
       - run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
