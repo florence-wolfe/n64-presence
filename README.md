@@ -29,8 +29,10 @@ It identifies the ROM by the checksums in that header, using mupen64plus's ROM c
 on IGDB among Nintendo 64 games. It uses IGDB's art and link only if the names are at least 80% alike, and never if
 their numbers differ (Mario Party 2 isn't Mario Party 3).
 
-Some ROMs aren't in the catalog: ROM hacks, homebrew, your own builds. For those it shows the name in the ROM's
-header, with no art, so a hack is never shown as the game it was made from.
+A ROM hack isn't in the catalog, but it usually keeps the game code of the game it was made from. For those it shows
+the hack's own name from its header ("SM64 USAMUNE v1.94u") on the original game's box art, with no link, so a
+hack is never shown as the game itself. It finds the original game from the code with libretro's Nintendo 64 database.
+Homebrew and your own builds with a code of their own get the name in their header, with no art.
 
 It shows nothing while the console is off or in the SummerCart64's menu. While another app uses the cartridge's USB
 (sm64coopdx console online, sm64-online, sc64deployer), it leaves the cartridge alone, and your status stays what it
@@ -41,5 +43,10 @@ was.
 `cargo build --release`. On a Mac, `packaging/macos-app.sh` then makes `dist/N64 Presence.app`.
 `n64-presence --scan` prints once what the console is playing, without telling Discord.
 
-`resources/mupen64plus.ini` is mupen64plus-core's ROM catalog, built into the program. It's under the GNU GPL
-version 2 (`resources/mupen64plus-GPL-2.0.txt`).
+Two game databases are built into the program, unchanged:
+
+- `resources/mupen64plus.ini` is [mupen64plus-core](https://github.com/mupen64plus/mupen64plus-core)'s ROM
+  catalog, under the GNU GPL version 2 (`resources/mupen64plus-GPL-2.0.txt`).
+- `resources/libretro-nintendo-64.dat` is `metadat/no-intro/Nintendo - Nintendo 64.dat` (version 2026.11.14) from
+  [libretro-database](https://github.com/libretro/libretro-database), under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

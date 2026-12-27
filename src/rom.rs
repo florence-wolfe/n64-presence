@@ -1,5 +1,7 @@
 //! What the console is running: the header at its ROM's start, and the name mupen64plus's ROM catalog
-//! (resources/mupen64plus.ini, from mupen64plus-core) knows that ROM by.
+//! (resources/mupen64plus.ini, from mupen64plus-core) knows that ROM by; or, for a ROM it doesn't know, the
+//! game whose code it has, from libretro's Nintendo 64 DAT (resources/libretro-nintendo-64.dat, from
+//! libretro-database): a ROM hack keeps the code of the game it was made from.
 
 use std::collections::HashMap;
 
@@ -50,18 +52,26 @@ fn text(bytes: &[u8]) -> String {
     text.trim().to_string()
 }
 
-/// mupen64plus's catalog: the GoodN64 name of every ROM it knows ("Super Mario 64 (U) [!]"), by its header's checksums.
+/// The games the app knows.
 pub struct Catalog {
+    /// mupen64plus's: the GoodN64 name of every ROM it knows ("Super Mario 64 (U) [!]"), by its header's checksums.
     names: HashMap<String, String>,
+    /// libretro's: the No-Intro name of each game code's release ("Super Mario 64 (USA)"), by the code ("NSME").
+    releases: HashMap<String, String>,
 }
 
 impl Catalog {
     pub fn built_in() -> Catalog {
-        Catalog::parse(include_str!("../resources/mupen64plus.ini"))
+        Catalog::parse(include_str!("../resources/mupen64plus.ini"), include_str!("../resources/libretro-nintendo-64.dat"))
     }
 
-    /// The catalog's text: a section a ROM, its name (GoodName) before its checksums (CRC).
-    pub fn parse(ini: &str) -> Catalog {
+    /// mupen64plus's catalog's text (`ini`: a section a ROM, its name, GoodName, before its checksums, CRC), and
+    /// libretro's DAT (`dat`: a game ( … ) a dump, its name before its code, serial).
+    pub fn parse(ini: &str, dat: &str) -> Catalog {
+        Catalog { names: Catalog::parse_ini(ini), releases: Catalog::parse_dat(dat) }
+    }
+
+    fn parse_ini(ini: &str) -> HashMap<String, String> {
         let mut names = HashMap::new();
         let mut name = None;
         for line in ini.lines().map(str::trim) {
@@ -78,17 +88,45 @@ impl Catalog {
                 }
             }
         }
-        Catalog { names }
+        names
+    }
+
+    fn parse_dat(dat: &str) -> HashMap<String, String> {
+        let mut releases: HashMap<String, String> = HashMap::new();
+        let mut name = None;
+        // (a dump's rom ( … ) line has a name and serial too: its trimmed line starts "rom")
+        for line in dat.lines().map(str::trim) {
+            if line == "game (" {
+                name = None;
+            } else if let Some(game) = line.strip_prefix("name \"").and_then(|n| n.strip_suffix('"')) {
+                name = Some(game);
+            } else if let (Some(code), Some(game)) = (line.strip_prefix("serial \"").and_then(|s| s.strip_suffix('"')), name) {
+                // A code's plainest release, with the shortest name: "Super Mario 64 (Japan)", not its "(Rev 3)
+                // (Shindou Edition)", a prototype or a beta.
+                let kept = releases.entry(code.to_string()).or_insert_with(|| game.to_string());
+                if game.len() < kept.len() {
+                    *kept = game.to_string();
+                }
+            }
+        }
+        releases
     }
 
     /// The GoodN64 name of the ROM with `header`'s checksums, if the catalog knows it.
     pub fn good_name(&self, header: &Header) -> Option<&str> {
         self.names.get(&header.checksums()).map(String::as_str)
     }
+
+    /// The No-Intro name of the release with `header`'s game code, if there's one: for a ROM the catalog doesn't
+    /// know, the game it was made from.
+    pub fn release(&self, header: &Header) -> Option<&str> {
+        self.releases.get(&header.code).map(String::as_str)
+    }
 }
 
-/// A GoodN64 name as the game's title: without its tags ("(U)", "(V1.1)", "[!]") and with an article moved back
-/// to the front, so "Legend of Zelda, The - Ocarina of Time (U) (V1.2) [!]" is "The Legend of Zelda: Ocarina of Time".
+/// A GoodN64 or No-Intro name as the game's title: without its tags ("(U)", "(USA)", "(V1.1)", "[!]") and with an
+/// article moved back to the front, so "Legend of Zelda, The - Ocarina of Time (U) (V1.2) [!]" is "The Legend of
+/// Zelda: Ocarina of Time".
 pub fn title(good_name: &str) -> String {
     let end = [good_name.find(" ("), good_name.find(" [")].into_iter().flatten().min().unwrap_or(good_name.len());
     let parts: Vec<String> = good_name[..end]
@@ -161,20 +199,56 @@ pub mod tests {
         assert_eq!(title("Legend of Zelda, The - Ocarina of Time (U) (V1.2) [!]"), "The Legend of Zelda: Ocarina of Time");
         assert_eq!(title("007 - The World is Not Enough (E) (M3) [!]"), "007: The World is Not Enough");
         assert_eq!(title("007 - Goldfinger"), "007: Goldfinger");
+        // No-Intro's
+        assert_eq!(title("Legend of Zelda, The - Majora's Mask (USA)"), "The Legend of Zelda: Majora's Mask");
+        assert_eq!(title("007 - The World Is Not Enough (Europe) (En,Fr,De)"), "007: The World Is Not Enough");
     }
 
     #[test]
     fn a_verified_dump_s_name_wins_its_checksums() {
         let ini = "[A]\nGoodName=Game (U) [b1]\nCRC=0000ABCD 00001234\n\n[B]\nGoodName=Game (U) [!]\nCRC=0000abcd 00001234\n\n[C]\nGoodName=Game (U) [o1]\nCRC=0000ABCD 00001234\n";
-        let catalog = Catalog::parse(ini);
+        let catalog = Catalog::parse(ini, "");
         let header = Header { name: String::new(), code: String::new(), crc: [0xABCD, 0x1234] };
         assert_eq!(catalog.good_name(&header), Some("Game (U) [!]"));
         assert_eq!(catalog.good_name(&Header { crc: [1, 2], ..header }), None);
     }
 
     #[test]
+    fn a_game_code_is_its_plainest_release_s() {
+        let dat = r#"clrmamepro (
+	name "Nintendo - Nintendo 64"
+)
+game (
+	name "Super Mario 64 (Japan) (Rev 3) (Shindou Edition)"
+	serial "NSMJ"
+	rom ( name "Super Mario 64 (Japan) (Rev 3) (Shindou Edition).z64" size 8388608 serial "NSMJ" )
+)
+game (
+	name "Super Mario 64 (Japan)"
+	region "Japan"
+	serial "NSMJ"
+	rom ( name "Super Mario 64 (Japan).z64" size 8388608 crc 4EAA3D0E serial "NSMJ" )
+)
+game (
+	name "Some Homebrew (World)"
+	rom ( name "Some Homebrew (World).z64" size 1048576 )
+)
+"#;
+        let catalog = Catalog::parse("", dat);
+        let header = |code: &str| Header { name: String::new(), code: code.into(), crc: [0, 0] };
+        assert_eq!(catalog.release(&header("NSMJ")), Some("Super Mario 64 (Japan)"));
+        assert_eq!(catalog.release(&header("NSME")), None);
+        assert_eq!(catalog.release(&header("")), None);
+    }
+
+    #[test]
     fn the_built_in_catalog_knows_super_mario_64() {
         let header = Header::parse(&header_bytes(b"SUPER MARIO 64", b"NSME", [0x635A2BFF, 0x8B022326])).unwrap();
-        assert_eq!(Catalog::built_in().good_name(&header), Some("Super Mario 64 (U) [!]"));
+        let catalog = Catalog::built_in();
+        assert_eq!(catalog.good_name(&header), Some("Super Mario 64 (U) [!]"));
+        // and its code, which hacks of it keep (Usamune's practice ROM, 2026-12-27)
+        let usamune = Header::parse(&header_bytes(b"SM64 USAMUNE v1.94u", b"NSME", [0x71F2BEDD, 0xDE7D0F32])).unwrap();
+        assert_eq!(catalog.good_name(&usamune), None);
+        assert_eq!(catalog.release(&usamune).map(title).as_deref(), Some("Super Mario 64"));
     }
 }

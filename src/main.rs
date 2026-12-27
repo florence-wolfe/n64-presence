@@ -6,6 +6,7 @@
 //! `n64-presence --scan` says once, on the command line, what the console is playing, without telling Discord.
 
 mod discord;
+mod icon;
 mod igdb;
 mod rom;
 mod sc64;
@@ -15,7 +16,8 @@ use std::sync::Arc;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use icon::icon;
+use tray_icon::{TrayIcon, TrayIconBuilder};
 use watcher::{INTERVAL, Settings, Status, Watcher};
 
 enum UserEvent {
@@ -60,7 +62,8 @@ fn main() {
     let menu = Menu::new();
     menu.append_items(&[&cart, &discord, &PredefinedMenuItem::separator(), &settings, &quit]).unwrap();
     let mut game_shown = false;
-    let mut tray = None;
+    let mut tray: Option<TrayIcon> = None;
+    let mut icon_playing = false;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -93,10 +96,10 @@ fn main() {
                     None => {}
                 }
                 if let Some(tray) = &tray {
-                    #[cfg(target_os = "macos")]
-                    let _ = tray.set_icon_templated(Some(icon(status.playing)));
-                    #[cfg(not(target_os = "macos"))]
-                    let _ = tray.set_icon(Some(icon(status.playing)));
+                    if status.playing != icon_playing {
+                        show_icon(tray, status.playing);
+                        icon_playing = status.playing;
+                    }
                     let _ = tray.set_tooltip(Some(format!("N64 Presence: {}", status.cart)));
                 }
             }
@@ -107,29 +110,13 @@ fn main() {
     });
 }
 
-/// The icon, drawn: a ring, filled in while a game is played. A Mac's is a template, which the menu bar colors;
-/// Windows' is grey, and green while playing.
-fn icon(playing: bool) -> Icon {
-    const SIZE: u32 = 32;
-    let color = match (cfg!(target_os = "macos"), playing) {
-        (true, _) => [0, 0, 0],
-        (false, true) => [0x43, 0xB5, 0x81],
-        (false, false) => [0xA0, 0xA0, 0xA0],
-    };
-    let center = SIZE as f32 / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let distance = ((x as f32 + 0.5 - center).powi(2) + (y as f32 + 0.5 - center).powi(2)).sqrt();
-            // how much of the pixel the disc covers, less the ring's hole: anti-aliased edges
-            let disc = (13.5 - distance).clamp(0.0, 1.0);
-            let hole = if playing { 0.0 } else { (9.0 - distance).clamp(0.0, 1.0) };
-            rgba.extend(color);
-            rgba.push(((disc - hole) * 255.0).round() as u8);
-        }
-    }
-    // 32 pixels at 2x: 16 points in a Mac's menu bar (Windows' tray scales it)
-    Icon::from_rgba_with_scale(rgba, SIZE, SIZE, 2.0).unwrap()
+/// Shows the icon for whether a game is `playing`: on a Mac the green one as it is, the other as a template,
+/// which the menu bar makes white or black.
+fn show_icon(tray: &TrayIcon, playing: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = if playing { tray.set_icon(Some(icon(true))) } else { tray.set_icon_templated(Some(icon(false))) };
+    #[cfg(not(target_os = "macos"))]
+    let _ = tray.set_icon(Some(icon(playing)));
 }
 
 /// Opens the settings file (made, if there's none) in a text editor.

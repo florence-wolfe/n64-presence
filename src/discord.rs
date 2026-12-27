@@ -23,19 +23,24 @@ pub struct Presence {
     pub title: Option<String>,
     /// Its page.
     pub url: Option<String>,
-    /// Its box art.
+    /// Its box art: for a ROM hack, the game's it was made from.
     pub cover: Option<String>,
+    /// The name of the game the box art is of: the art's hover text.
+    pub cover_name: Option<String>,
     /// When it started (Unix time, in seconds): Discord counts the time played from then.
     pub since: u64,
+}
+
+/// Text as Discord takes it in an activity: 2 to 128 characters.
+fn fitted(text: &Option<String>) -> Option<String> {
+    text.as_ref().filter(|t| t.chars().count() >= 2).map(|t| t.chars().take(128).collect())
 }
 
 /// The activity Discord is sent for `presence`: "Playing <title>" in the member list, the cover and page when
 /// there are, and the time played.
 pub fn activity(presence: &Presence) -> Value {
     let mut activity = json!({"type": 0, "timestamps": {"start": presence.since}});
-    // Discord's details are 2 to 128 characters.
-    let title = presence.title.as_ref().filter(|t| t.chars().count() >= 2).map(|t| t.chars().take(128).collect::<String>());
-    if let Some(title) = &title {
+    if let Some(title) = fitted(&presence.title) {
         activity["details"] = json!(title);
         // its status in the member list: the game's title, not the application's name
         activity["status_display_type"] = json!(2);
@@ -45,8 +50,8 @@ pub fn activity(presence: &Presence) -> Value {
     }
     if let Some(cover) = &presence.cover {
         activity["assets"] = json!({"large_image": cover});
-        if let Some(title) = &title {
-            activity["assets"]["large_text"] = json!(title);
+        if let Some(name) = fitted(&presence.cover_name) {
+            activity["assets"]["large_text"] = json!(name);
         }
         if let Some(url) = &presence.url {
             activity["assets"]["large_url"] = json!(url);
@@ -147,10 +152,12 @@ fn frame(op: u32, payload: &Value) -> Vec<u8> {
     [&op.to_le_bytes()[..], &(body.len() as u32).to_le_bytes(), &body].concat()
 }
 
-/// The Discord app's socket, in the temporary folder its environment gives it.
+/// The Discord app's socket, in the temporary folder its environment gives it: on a Mac, the user's (which
+/// this app's own environment needn't name: opened by a program whose TMPDIR was /tmp, it looked there).
 #[cfg(unix)]
 fn open_pipe() -> Option<Box<dyn Pipe>> {
-    let folders: Vec<String> = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().filter_map(|v| std::env::var(v).ok()).chain(["/tmp".into()]).collect();
+    let named = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().filter_map(|v| std::env::var(v).ok());
+    let folders: Vec<String> = user_temp_folder().into_iter().chain(named).chain(["/tmp".into()]).collect();
     for folder in &folders {
         for i in 0..10 {
             if let Ok(socket) = std::os::unix::net::UnixStream::connect(std::path::Path::new(folder).join(format!("discord-ipc-{i}"))) {
@@ -161,6 +168,24 @@ fn open_pipe() -> Option<Box<dyn Pipe>> {
             }
         }
     }
+    None
+}
+
+/// The user's temporary folder (/var/folders/…/T/), which a Mac's TMPDIR normally is.
+#[cfg(target_os = "macos")]
+fn user_temp_folder() -> Option<String> {
+    let mut folder = vec![0u8; 1024];
+    // its length, with the NUL that ends it
+    let length = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, folder.as_mut_ptr().cast(), folder.len()) };
+    if length == 0 || length > folder.len() {
+        return None;
+    }
+    folder.truncate(length - 1);
+    String::from_utf8(folder).ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn user_temp_folder() -> Option<String> {
     None
 }
 
@@ -180,6 +205,7 @@ mod tests {
             title: Some("Super Mario 64".into()),
             url: Some("https://www.igdb.com/games/super-mario-64".into()),
             cover: Some("https://images.igdb.com/igdb/image/upload/t_cover_big/co721v.jpg".into()),
+            cover_name: Some("Super Mario 64".into()),
             since: 1_798_000_000,
         }
     }
@@ -204,8 +230,20 @@ mod tests {
     }
 
     #[test]
+    fn a_rom_hack_has_its_own_name_on_its_game_s_cover() {
+        let hack = Presence { title: Some("SM64 USAMUNE v1.94u".into()), url: None, ..game() };
+        assert_eq!(activity(&hack), json!({
+            "type": 0,
+            "timestamps": {"start": 1_798_000_000u64},
+            "details": "SM64 USAMUNE v1.94u",
+            "status_display_type": 2,
+            "assets": {"large_image": "https://images.igdb.com/igdb/image/upload/t_cover_big/co721v.jpg", "large_text": "Super Mario 64"},
+        }));
+    }
+
+    #[test]
     fn a_rom_without_a_match_has_only_its_name() {
-        let rom = Presence { title: Some("SM64 SPLITSCREEN".into()), url: None, cover: None, since: 5 };
+        let rom = Presence { title: Some("SM64 SPLITSCREEN".into()), url: None, cover: None, cover_name: None, since: 5 };
         assert_eq!(activity(&rom), json!({"type": 0, "timestamps": {"start": 5}, "details": "SM64 SPLITSCREEN", "status_display_type": 2}));
         // Discord takes 2 to 128 characters of details.
         let short = Presence { title: Some("X".into()), ..rom.clone() };
@@ -263,8 +301,8 @@ mod tests {
     }
 
     /// With the Discord app running: it's found, and it refuses an application that doesn't exist (as it would
-    /// a build's wrong APPLICATION_ID) rather than not answering. A shell that isn't the login's may need the
-    /// temporary folder: `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR) cargo test -- --ignored real_discord`
+    /// a build's wrong APPLICATION_ID) rather than not answering, whatever TMPDIR is (/tmp in Claude's shell).
+    /// `cargo test -- --ignored real_discord`
     #[test]
     #[ignore]
     fn real_discord_refuses_a_made_up_application() {
@@ -275,8 +313,7 @@ mod tests {
     }
 
     /// With the Discord app running: it takes a game's presence (an external cover, the links, the button, the
-    /// member list's title), shown for a few seconds, then none. `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR) cargo test
-    /// -- --ignored real_discord`
+    /// member list's title), shown for a few seconds, then none. `cargo test -- --ignored real_discord`
     #[test]
     #[ignore]
     fn real_discord_takes_a_game_s_presence() {

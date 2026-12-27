@@ -35,8 +35,11 @@ pub struct Status {
 struct Playing {
     header: Option<Header>,
     presence: Presence,
-    /// Its title, as the catalog has it: what IGDB is asked for.
+    /// Its title, as the catalogs have it: what IGDB is asked for. For a ROM hack, the game it was made from.
     title: Option<String>,
+    /// Whether it's a ROM the catalog doesn't know with a game's code: a ROM hack, shown by its own name on the
+    /// cover of the game it was made from.
+    hack: bool,
     /// How it was named: "IGDB: Super Mario 64 (100% alike)".
     about: String,
     /// When to look it up on IGDB again (Unix time).
@@ -93,23 +96,31 @@ impl Seen {
     fn identify(&self, header: Option<Header>, now: u64, look_up: &mut LookUp) -> Playing {
         let mut playing = Playing {
             header: header.clone(),
-            presence: Presence { title: None, url: None, cover: None, since: now },
+            presence: Presence { title: None, url: None, cover: None, cover_name: None, since: now },
             title: None,
+            hack: false,
             about: "No ROM header where the game's would be".into(),
             look_up_at: None,
         };
         let Some(header) = header else {
             return playing;
         };
+        // a hack's own name, which a known ROM's title replaces
         playing.presence.title = Some(header.name.clone());
-        let Some(good_name) = self.catalog.good_name(&header) else {
-            // A ROM hack, homebrew, a build of your own: its header's name, with nothing of the game it may be made from.
-            playing.about = format!("Not a ROM the catalog knows ({} {}): no art", header.code, header.checksums());
+        if let Some(good_name) = self.catalog.good_name(&header) {
+            let title = rom::title(good_name);
+            playing.presence.title = Some(title.clone());
+            playing.title = Some(title);
+        } else if let Some(release) = self.catalog.release(&header) {
+            // A ROM hack keeps the code of the game it was made from (or it's a dump of that game mupen64plus's
+            // catalog hasn't got).
+            playing.title = Some(rom::title(release));
+            playing.hack = true;
+        } else {
+            // Homebrew, a build of your own: its header's name, nothing more.
+            playing.about = format!("Not a game the catalogs know ({} {}): no art", header.code, header.checksums());
             return playing;
-        };
-        let title = rom::title(good_name);
-        playing.presence.title = Some(title.clone());
-        playing.title = Some(title);
+        }
         playing.look_up(now, look_up);
         playing
     }
@@ -117,15 +128,22 @@ impl Seen {
 
 impl Playing {
     fn look_up(&mut self, now: u64, look_up: &mut LookUp) {
-        let Some(title) = &self.title else {
+        let Some(title) = self.title.clone() else {
             return;
         };
         self.look_up_at = None;
-        self.about = match look_up(title) {
+        let found = match look_up(&title) {
             Ok(Some(game)) if game.matched >= MINIMUM_MATCH => {
-                let about = format!("IGDB: {} ({:.0}% alike)", game.name, game.matched * 100.0);
-                self.presence = Presence { title: Some(game.name), url: game.url, cover: game.cover, ..self.presence.clone() };
-                about
+                let found = format!("IGDB: {} ({:.0}% alike)", game.name, game.matched * 100.0);
+                if self.hack {
+                    // its own name on the game's cover, not that game's title or page
+                    self.presence.cover = game.cover;
+                    self.presence.cover_name = Some(game.name);
+                } else {
+                    let name = Some(game.name);
+                    self.presence = Presence { title: name.clone(), url: game.url, cover: game.cover, cover_name: name, ..self.presence.clone() };
+                }
+                found
             }
             Ok(Some(game)) => format!("{title}: IGDB's closest is {} ({:.0}% alike): no art", game.name, game.matched * 100.0),
             Ok(None) => format!("{title}: not on IGDB"),
@@ -133,6 +151,10 @@ impl Playing {
                 self.look_up_at = Some(now + LOOK_UP_AGAIN);
                 format!("{title}: {e}")
             }
+        };
+        self.about = match (&self.header, self.hack) {
+            (Some(header), true) => format!("Based on {title} ({}). {found}", header.code),
+            _ => found,
         };
     }
 }
@@ -309,11 +331,18 @@ mod tests {
     const MARIO: [u32; 2] = [0x635A2BFF, 0x8B022326];
 
     fn seen() -> Seen {
-        Seen { catalog: Catalog::parse("[X]\nGoodName=Super Mario 64 (U) [!]\nCRC=635A2BFF 8B022326\n"), playing: None }
+        let ini = "[X]\nGoodName=Super Mario 64 (U) [!]\nCRC=635A2BFF 8B022326\n";
+        let dat = "game (\n\tname \"Super Mario 64 (USA)\"\n\tserial \"NSME\"\n)\n";
+        Seen { catalog: Catalog::parse(ini, dat), playing: None }
     }
 
     fn running(name: &[u8], crc: [u32; 2]) -> Cart {
         Cart::Running(Header::parse(&header_bytes(name, b"NSME", crc)))
+    }
+
+    /// Nothing but a title, from when it started.
+    fn named(title: &str, since: u64) -> Presence {
+        Presence { title: Some(title.into()), url: None, cover: None, cover_name: None, since }
     }
 
     fn igdb_game(name: &str, matched: f64) -> igdb::Game {
@@ -335,6 +364,7 @@ mod tests {
             title: Some("Super Mario 64".into()),
             url: Some("https://igdb/sm64".into()),
             cover: Some("https://igdb/sm64.jpg".into()),
+            cover_name: Some("Super Mario 64".into()),
             since: 100,
         });
         // the same game, seconds later: not looked up again, its time going on from when it started
@@ -347,19 +377,47 @@ mod tests {
         let mut seen = seen();
         seen.update(running(b"SUPER MARIO 64", MARIO), 100, &mut |_| Ok(Some(igdb_game("Super Mario Sixty", 0.79))));
         let playing = seen.playing.unwrap();
-        assert_eq!(playing.presence, Presence { title: Some("Super Mario 64".into()), url: None, cover: None, since: 100 });
+        assert_eq!(playing.presence, named("Super Mario 64", 100));
         assert!(playing.about.contains("79% alike"), "{}", playing.about);
     }
 
     #[test]
-    fn an_unknown_rom_is_its_header_s_name_not_looked_up() {
-        // A hack that kept Super Mario 64's name and code: other checksums.
+    fn a_rom_hack_is_its_own_name_on_the_cover_of_the_game_it_was_made_from() {
+        // Usamune's practice ROM: Super Mario 64's code, its own name and checksums.
         let mut seen = seen();
-        let said = seen.update(running(b"SUPER MARIO 64", [1, 2]), 100, &mut |_| panic!("looked up"));
-        assert_eq!(said, "Playing SUPER MARIO 64");
+        let mut asked = vec![];
+        let said = seen.update(running(b"SM64 USAMUNE v1.94u", [0x71F2BEDD, 0xDE7D0F32]), 100, &mut |title| {
+            asked.push(title.to_string());
+            Ok(Some(igdb_game("Super Mario 64", 1.0)))
+        });
+        assert_eq!(asked, ["Super Mario 64"]);
+        assert_eq!(said, "Playing SM64 USAMUNE v1.94u");
         let playing = seen.playing.unwrap();
-        assert_eq!(playing.presence, Presence { title: Some("SUPER MARIO 64".into()), url: None, cover: None, since: 100 });
-        assert!(playing.about.contains("Not a ROM the catalog knows (NSME 00000001 00000002)"), "{}", playing.about);
+        assert_eq!(playing.presence, Presence {
+            cover: Some("https://igdb/sm64.jpg".into()),
+            cover_name: Some("Super Mario 64".into()),
+            ..named("SM64 USAMUNE v1.94u", 100)
+        });
+        assert_eq!(playing.about, "Based on Super Mario 64 (NSME). IGDB: Super Mario 64 (100% alike)");
+    }
+
+    #[test]
+    fn a_rom_hack_whose_game_isn_t_alike_enough_is_its_name_alone() {
+        let mut seen = seen();
+        seen.update(running(b"SM64 USAMUNE v1.94u", [1, 2]), 100, &mut |_| Ok(Some(igdb_game("Super Mario Sixty", 0.79))));
+        assert_eq!(seen.playing.unwrap().presence, named("SM64 USAMUNE v1.94u", 100));
+    }
+
+    #[test]
+    fn a_rom_with_a_code_no_game_has_is_its_header_s_name_not_looked_up() {
+        // Homebrew, or a build of your own.
+        let mut seen = seen();
+        let homebrew = Cart::Running(Header::parse(&header_bytes(b"MY GAME", b"NZZE", [1, 2])));
+        let said = seen.update(homebrew, 100, &mut |_| panic!("looked up"));
+        assert_eq!(said, "Playing MY GAME");
+        let playing = seen.playing.unwrap();
+        assert_eq!(playing.presence, named("MY GAME", 100));
+        assert!(playing.about.contains("Not a game the catalogs know (NZZE 00000001 00000002)"), "{}", playing.about);
     }
 
     #[test]
