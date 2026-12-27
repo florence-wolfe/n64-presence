@@ -50,3 +50,14 @@ Two game databases are built into the program, unchanged:
 - `resources/libretro-nintendo-64.dat` is `metadat/no-intro/Nintendo - Nintendo 64.dat` (version 2026.11.14) from
   [libretro-database](https://github.com/libretro/libretro-database), under
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+## License
+
+Copyright (C) 2026 Flo Wolfe
+
+N64 Presence is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 2 of the License, or (at your option) any later
+version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License (`LICENSE`) for more details.

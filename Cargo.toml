@@ -1,6 +1,7 @@
 [package]
 name = "n64-presence"
 description = "Discord Rich Presence for the game a SummerCart64 is running on a Nintendo 64"
+license = "GPL-2.0-or-later"
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.92"
