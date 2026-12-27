@@ -1,0 +1,79 @@
+# Tests and builds N64 Presence for macOS and Windows. Every run keeps the builds as artifacts; a pushed tag
+# like v0.1.0 also puts them in that tag's GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: n64-presence-macos-arm64
+          - os: windows-latest
+            name: n64-presence-windows-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - name: Check the tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'macOS'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "n64-presence") | .version')
+          [[ "v$version" == "$GITHUB_REF_NAME" ]] || { echo "Tag $GITHUB_REF_NAME doesn't match the app's version $version"; exit 1; }
+      - run: cargo build --release
+      # On macOS the program goes in an app bundle, which runs in the menu bar without a Terminal window; ditto
+      # keeps its signature. Windows' is the bare program.
+      - name: Package
+        run: |
+          mkdir -p dist
+          if [[ $RUNNER_OS == Windows ]]; then
+            cp target/release/n64-presence.exe dist/${{ matrix.name }}.exe
+          else
+            packaging/macos-app.sh
+            ditto -c -k --keepParent "dist/N64 Presence.app" dist/${{ matrix.name }}.zip
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}.*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: n64-presence-*
+          path: dist
+          merge-multiple: true
+      # For checking the downloads.
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum n64-presence-* > SHA256SUMS
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

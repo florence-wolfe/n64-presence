@@ -1,0 +1,18 @@
+[package]
+name = "n64-presence"
+description = "Discord Rich Presence for the game a SummerCart64 is running on a Nintendo 64"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+
+[dependencies]
+# The SummerCart64's USB serial port, on a Mac and on Windows (sc64.rs).
+serialport = "4.10.1"
+serde_json = "1"
+# The apps that use the cartridge themselves, which this one leaves it to (cart_app in main.rs).
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+# The menu bar's or the taskbar's icon and its menu, and the event loop they need (main.rs).
+tao = "0.38"
+tray-icon = "0.29"
+# IGDB and Twitch's token for it, over HTTPS (igdb.rs).
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
